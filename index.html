@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Cart & Chaos</title>
+<meta name="claude:search" content="Cart and Chaos is a cozy supermarket management game. Restock shelves, serve customers, scan items at checkout, hire staff and unlock departments. A top-down shop sim in warm pastel colors.">
+<style>
+:root{--bg:#fbf1de;--ink:#3d3050;--card:#fffaf0;--tom:#e4572e;--leaf:#4a9d6e;--sun:#ffc857;color-scheme:light;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+*{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden}
+body{background:var(--bg);color:var(--ink);font:14px ui-rounded,"Trebuchet MS",sans-serif;display:flex;flex-direction:column}
+#hud,#bar{display:flex;gap:8px;padding:6px 8px;flex-wrap:wrap;align-items:center;justify-content:center;background:var(--card);border-bottom:2px solid #eadbbd}
+#hud b{font-size:15px;margin-right:8px}
+#wrap{flex:1;position:relative;min-height:0}canvas{display:block;width:100%;height:100%;touch-action:none}
+button{font:inherit;font-weight:700;color:var(--ink);background:var(--sun);border:2px solid var(--ink);border-radius:10px;padding:6px 10px;cursor:pointer;box-shadow:0 2px 0 var(--ink)}
+button:active{transform:translateY(2px);box-shadow:none}button:disabled{opacity:.4;cursor:default}
+.box{position:absolute;background:var(--card);border:2px solid var(--ink);border-radius:16px;padding:12px;box-shadow:0 8px 24px #3d305044;overflow:auto}
+#panel{z-index:2;right:8px;top:8px;width:min(340px,94%);max-height:calc(100% - 16px)}
+#till{left:8px;bottom:8px;width:min(330px,94%);max-height:70%}
+.row{display:flex;justify-content:space-between;align-items:center;gap:6px;padding:5px 0;border-bottom:1px dashed #d8c69f}
+h2{margin:0 0 6px;font-size:18px}
+#title{inset:0;margin:auto;width:min(420px,92%);height:max-content;max-height:96%;text-align:center}
+#title h1{font-size:clamp(32px,9vw,50px);margin:0;color:var(--tom);text-shadow:3px 3px 0 var(--sun);line-height:1}
+#title button{display:block;width:100%;margin-top:9px}
+#toast{position:absolute;left:50%;top:8px;transform:translateX(-50%);background:var(--ink);color:#fff;padding:7px 14px;border-radius:20px;pointer-events:none;white-space:nowrap;max-width:96%;overflow:hidden}
+[hidden]{display:none!important}
+</style></head><body>
+<div id="hud"></div>
+<div id="wrap"><canvas id="c"></canvas><div id="panel" class="box" hidden></div><div id="till" class="box" hidden></div><div id="toast" hidden></div><div id="title" class="box"></div></div>
+<div id="bar"></div>
+<script>
+const $=id=>document.getElementById(id),cv=$('c'),g=cv.getContext('2d'),KEY='cartchaos1';
+// name, shelf colour, unlock price, products (icon name buyPrice)
+const DEPTS=[['Grocery','#f3c98b',0,'🍚 Rice 3,🌾 Flour 2,🍝 Pasta 2,🍞 Bread 1,🥣 Cereal 4,🥫 Canned 2'],
+['Produce','#b9dd9a',0,'🍎 Apples 2,🍌 Bananas 1,🍊 Oranges 2,🍅 Tomatoes 1,🥔 Potatoes 1,🥕 Carrots 1'],
+['Dairy','#bfe0f2',250,'🥛 Milk 2,🧀 Cheese 5,🧈 Butter 4,🍶 Yoghurt 2'],
+['Snacks','#f7b7c3',350,'🍟 Chips 2,🍫 Chocolate 2,🍪 Biscuits 2,🥤 Soda 1,🧃 Juice 2,💧 Water 1'],
+['Frozen','#cfd3fa',500,'🥦 Veg 3,🍨 Ice cream 5,🥟 Snacks 4'],
+['Household','#d9c5ee',650,'🧼 Soap 2,🧴 Shampoo 6,🪥 Paste 3,🧺 Detergent 7,🧻 Tissues 2']];
+const P=[];DEPTS.forEach((d,k)=>d[3].split(',').forEach(s=>{const a=s.split(' '),c=+a.pop();P.push({i:P.length,e:a.shift(),n:a.join(' '),d:k,c})}));
+const TYPES=[['Regular','#5b8def',3,45,1.45],['Quick','#f08c3a',1,35,1.5],['Bulk','#8e6cc9',6,60,1.45],['Family','#3fae9a',5,55,1.4],['Impatient','#e4572e',2,22,1.5],['Budget','#8a8f5c',3,50,1.15]];
+const STAFF={cashier:['Cashier',60,'Runs the checkout','#d6458a'],stocker:['Stock assistant',50,'Refills the emptiest shelf','#2f7d52'],cleaner:['Cleaner',30,'Mops up spills','#2d8fb5'],manager:['Manager',80,'Staff work 50% faster','#444']};
+const UPS={shelf:['Deeper shelves',200,'Capacity 8 → 14'],shoes:['Roller shoes',120,'You move much faster'],decor:['Plants & bunting',150,'Reputation +10, more patience']};
+let S,cust=[],staff={},me,queue=[],fx=[],mess=null,demo=true,panel='',spawnT=1,saveT=0,msgT=0,tillKey='',keys={},vol=.4,music=false,ac,note=0,confirmNew=false,confirmReset=false,armedDay;
+function fresh(){return{cash:300,day:1,t:0,open:false,rep:60,un:[1,1,0,0,0,0],shelf:P.map(p=>p.d<2?5:0),store:P.map(p=>p.d<2?6:0),price:P.map(p=>p.c*2),up:{},hired:{},served:0,restocked:0,rev:0,tot:{rev:0,cogs:0,pay:0,up:0},obj:{k:'serve',n:5,r:60},ev:'',vol,music}}
+const cap=()=>S.up.shelf?14:8,have=()=>P.filter(p=>S.un[p.d]);
+const pos=i=>({x:75+(i%8)*107,y:125+(i/8|0)*105});
+const lane=y=>[95,198,303,408,513,590].reduce((a,b)=>Math.abs(b-y)<Math.abs(a-y)?b:a);
+const front=i=>({x:pos(i).x+43,y:pos(i).y+73});
+const STORE={x:110,y:95},TILL={x:720,y:590},DOOR={x:35,y:625};
+function path(a,b){const ay=lane(a.y),o=[{x:a.x,y:ay}];if(ay!==lane(b.y)){const x=a.x+b.x<960?30:932;o.push({x,y:ay},{x,y:b.y})}o.push({x:b.x,y:b.y});return o}
+const ent=(p,col,sp)=>({x:p.x,y:p.y,col,sp,path:[],then:null,carry:null,wait:0});
+function go(e,to,then){e.path=path(e,to);e.then=then||null}
+function move(e,dt){if(!e.path.length)return;let s=e.sp*dt;while(s>0&&e.path.length){const q=e.path[0],dx=q.x-e.x,dy=q.y-e.y,d=Math.hypot(dx,dy);if(d<=s){e.x=q.x;e.y=q.y;s-=d;e.path.shift()}else{e.x+=dx/d*s;e.y+=dy/d*s;s=0}}if(!e.path.length&&e.then){const f=e.then;e.then=null;f()}}
+function beep(f,d=.1,type='sine',v=1){if(demo||!vol)return;try{ac=ac||new AudioContext();ac.resume();const o=ac.createOscillator(),a=ac.createGain(),t=ac.currentTime;o.type=type;o.frequency.value=f;a.gain.setValueAtTime(.15*vol*v,t);a.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(a).connect(ac.destination);o.start(t);o.stop(t+d)}catch(e){}}
+setInterval(()=>{if(music&&!demo)beep([262,330,392,330,294,349,440,349][note++%8],.4,'triangle',.3)},450);
+function toast(m){if(demo)return;$('toast').textContent=m;$('toast').hidden=false;msgT=3}
+const pop=(x,y,t,c='#2f7d52')=>fx.push({x,y,t,c,l:1.3});
+function save(){if(demo)return;try{const c=me.carry;if(c)S.store[c.i]+=c.n;const j=JSON.stringify(S);if(c)S.store[c.i]-=c.n;localStorage.setItem(KEY,j)}catch(e){}}
+function load(){try{const s=JSON.parse(localStorage.getItem(KEY));return s&&s.shelf?s:null}catch(e){return null}}
+function setup(state){S=state;vol=S.vol;music=S.music;cust=[];queue=[];fx=[];staff={};mess=null;tillKey='';me=ent({x:250,y:198},'#e4572e',190);for(const k in S.hired)addStaff(k);panel='';draw$()}
+function addStaff(k){staff[k]=ent(k==='cashier'?{x:800,y:630}:k==='stocker'?STORE:{x:930,y:513},STAFF[k][3],120)}
+function start(s){demo=false;$('title').hidden=true;setup(s);save();toast('Press “Open store” when your shelves are ready')}
+// stock
+function take(i){const n=Math.min(S.store[i],cap()-S.shelf[i],8);if(n<1)return toast(S.store[i]?'That shelf is already full':'Nothing in storage, order from Suppliers');if(me.carry)S.store[me.carry.i]+=me.carry.n;S.store[i]-=n;me.carry={i,n};beep(500);panel='';draw$();toast(`Carrying ${n} ${P[i].n}. Click its shelf.`)}
+function place(i){const c=me.carry;if(!c)return toast(`${P[i].n}: ${S.shelf[i]}/${cap()} on shelf`);if(c.i!==i){beep(120,.25,'square');return toast(`Wrong shelf! ${P[c.i].n} goes elsewhere (it’s glowing)`)}const n=Math.min(c.n,cap()-S.shelf[i]);S.shelf[i]+=n;c.n-=n;if(n){S.restocked++;pop(front(i).x,front(i).y-60,'+'+n+' '+P[i].e);beep(300,.15,'triangle')}S.store[i]+=c.n;me.carry=null;draw$()}
+const openStorage=()=>{panel='storage';draw$()};
+// customers
+function spawn(){const t=TYPES[Math.random()*TYPES.length|0],h=have(),list=[];for(let k=0;k<t[2];k++)list.push(h[Math.random()*h.length|0].i);const c=ent(DOOR,t[1],95);Object.assign(c,{id:Math.random(),type:t,list,cart:[],pat:t[3]+(S.up.decor?10:0),mood:'🙂',budget:12+t[2]*9,spent:0,state:'shop'});cust.push(c);beep(880,.15);next(c)}
+function next(c){if(!c.list.length){if(c.cart.length){c.state='queue';queue.push(c);line()}else leave(c);return}const i=c.list.shift();go(c,front(i),()=>{const p=S.price[i];if(!S.shelf[i]){c.mood='😞';S.rep-=1;pop(c.x,c.y-40,'No '+P[i].n+'!','#c0392b')}else if(p>P[i].c*2*c.type[4]||c.spent+p>c.budget){c.mood='🤨';pop(c.x,c.y-40,'Too pricey!','#c0392b')}else{const n=Math.min(S.shelf[i],c.type[0]==='Bulk'?2:1);S.shelf[i]-=n;for(let k=0;k<n;k++){c.cart.push({i,p,done:false});c.spent+=p}c.mood='😊';if(panel==='inv')draw$()}c.wait=.8})}
+function line(){queue.forEach((c,k)=>go(c,{x:TILL.x-k*34,y:590}))}
+function leave(c){c.state='leave';go(c,DOOR,()=>cust=cust.filter(x=>x!==c))}
+const atTill=()=>{const c=queue[0];return c&&!c.path.length?c:null};
+function scan(c,k){const it=c.cart[k];if(!it||it.done)return;it.done=true;pop(760,550,P[it.i].e+' beep','#3d3050');beep(1200,.07,'square')}
+function pay(c,off,how){const total=Math.round(c.cart.reduce((a,x)=>a+x.p,0)*(off?.9:1)),cost=c.cart.reduce((a,x)=>a+P[x.i].c,0);S.cash+=total;S.rev+=total;S.tot.rev+=total;S.tot.cogs+=cost;S.served++;S.rep+=off?3:c.mood==='😊'?2:0;pop(780,530,'+$'+total+(how?' '+how:''));for(let k=0;k<8;k++)pop(730+Math.random()*90,560+Math.random()*30,'✨');beep(900,.1);setTimeout(()=>beep(1400,.2),90);c.mood='😄';queue.shift();leave(c);line();save();draw$()}
+// days
+function toggle(){if(demo)return;if(S.open){S.open=false;toast('Closing: the day ends when shoppers leave')}else{S.open=true;toast('Open for business!')}draw$()}
+function endDay(){const pay_=Object.keys(S.hired).reduce((a,k)=>a+STAFF[k][1],0),o=S.obj,v={serve:S.served,restock:S.restocked,revenue:S.rev}[o.k],win=v>=o.n;S.cash+=(win?o.r:0)-pay_;S.tot.pay+=pay_;if(S.cash<0){S.cash=0;S.rep-=10}
+cust=[];queue=[];const report=`Day ${S.day}: $${S.rev} sales, ${S.served} served, wages $${pay_}. Objective ${win?'met (+$'+o.r+')':'missed'}.`;
+S.day++;S.t=0;S.open=false;S.served=S.restocked=S.rev=0;const k=['serve','restock','revenue'][S.day%3];S.obj={k,n:k==='revenue'?40+S.day*20:4+S.day,r:50+S.day*10};
+S.ev=Math.random()<.5?['Weekend rush','Supplier sale','Shortage','Surprise delivery'][Math.random()*4|0]:'';if(S.ev==='Surprise delivery')have().forEach(p=>S.store[p.i]+=2);panel='report';save();draw$(report)}
+const objText=()=>({serve:`Serve ${S.obj.n} customers (${S.served})`,restock:`Restock shelves ${S.obj.n} times (${S.restocked})`,revenue:`Earn $${S.obj.n} today ($${S.rev})`}[S.obj.k]);
+const unit=i=>Math.ceil(P[i].c*10*(S.ev==='Supplier sale'?.7:S.ev==='Shortage'?1.5:1));
+// panels
+const row=(a,b)=>`<div class="row"><span>${a}</span><span>${b}</span></div>`,btn=(a,t,off)=>`<button data-a="${a}" ${off?'disabled':''}>${t}</button>`;
+let lastReport='';
+function draw$(report){if(report)lastReport=report;const el=$('panel');el.hidden=!panel;if(!panel)return;let h='',t='';
+if(panel==='storage'){t='Storage';h=have().map(p=>row(`${p.e} ${p.n}: ${S.store[p.i]} stored, ${S.shelf[p.i]}/${cap()} shelved`,btn('take:'+p.i,'Pick up',!S.store[p.i]||S.shelf[p.i]>=cap()))).join('')}
+if(panel==='sup'){t='Suppliers (box of 10)';h=have().map(p=>row(`${p.e} ${p.n} (${S.store[p.i]} stored)`,btn('buy:'+p.i,'$'+unit(p.i),S.cash<unit(p.i)))).join('')}
+if(panel==='inv'){t='Inventory & prices';h=have().map(p=>{const n=S.shelf[p.i];return row(`${n>3?'🟢':n?'🟡':'🔴'} ${p.e} ${p.n}<br><small>cost $${p.c}, usual $${p.c*2}, shelf ${n}, stored ${S.store[p.i]}</small>`,btn('dn:'+p.i,'−')+` $${S.price[p.i]} `+btn('up:'+p.i,'+'))}).join('')}
+if(panel==='staff'){t='Employees';h=Object.entries(STAFF).map(([k,s])=>row(`<b>${s[0]}</b><br><small>${s[2]}. $${s[1]}/day</small>`,btn('hire:'+k,S.hired[k]?'Let go':'Hire'))).join('')}
+if(panel==='upg'){t='Upgrades';h=DEPTS.map((d,k)=>d[2]?row(d[0]+' department',btn('dept:'+k,S.un[k]?'Open':'$'+d[2],S.un[k]||S.cash<d[2])):'').join('')+Object.entries(UPS).map(([k,u])=>row(`${u[0]}<br><small>${u[2]}</small>`,btn('upg:'+k,S.up[k]?'Owned':'$'+u[1],S.up[k]||S.cash<u[1]))).join('')}
+if(panel==='fin'){const T=S.tot,stock=have().reduce((a,p)=>a+(S.shelf[p.i]+S.store[p.i])*p.c,0);t='Finance & objectives';h=[['Today’s goal',objText()+' → $'+S.obj.r],['Starting capital','$300'],['Revenue today','$'+S.rev],['Revenue all time','$'+T.rev],['Cost of goods sold','$'+T.cogs],['Salaries paid','$'+T.pay],['Upgrades','$'+T.up],['Net profit','$'+(T.rev-T.cogs-T.pay-T.up)],['Store value','$'+(S.cash+stock+T.up)]].map(a=>row(...a)).join('')}
+if(panel==='set'){t='Settings';h=row('Volume',`<input type="range" id="vol" min="0" max="1" step=".1" value="${vol}">`)+row('Background music',btn('music',music?'On':'Off'))+row('Game',btn('save','Save now',demo))+row('Start over',btn('reset',confirmReset?'Confirm reset':'Reset',demo))+'<p>Move: WASD, arrows or click. E: use storage or shelf. Click a spill to mop it.</p>'}
+if(panel==='report'){t='Closing time';h=`<p>${lastReport}</p><p>Next goal: ${objText()}</p>${S.ev?'<p><b>Event: '+S.ev+'</b></p>':''}`}
+const sc=el.scrollTop;el.innerHTML=`<div class="row"><h2>${t}</h2>${btn('close','✕')}</div>${h}`;el.scrollTop=sc;const v=$('vol');if(v)v.oninput=()=>{vol=S.vol=+v.value;beep(600)}}
+function act(a){const[c,x]=a.split(':'),i=+x;
+if(c==='close')panel='';
+if(c==='take'){take(i);return}
+if(c==='buy'&&S.cash>=unit(i)){S.cash-=unit(i);S.store[i]+=10;beep(700)}
+if(c==='up')S.price[i]++;
+if(c==='dn')S.price[i]=Math.max(1,S.price[i]-1);
+if(c==='hire'){if(S.hired[x]){delete S.hired[x];delete staff[x]}else{S.hired[x]=1;addStaff(x);toast('Hired! Wages are paid at closing.')}}
+if(c==='dept'&&S.cash>=DEPTS[i][2]&&!S.un[i]){S.cash-=DEPTS[i][2];S.tot.up+=DEPTS[i][2];S.un[i]=1;P.forEach(p=>{if(p.d===i)S.store[p.i]+=6});toast(DEPTS[i][0]+' unlocked, with starter stock in storage');beep(1000,.4)}
+if(c==='upg'&&S.cash>=UPS[x][1]&&!S.up[x]){S.cash-=UPS[x][1];S.tot.up+=UPS[x][1];S.up[x]=1;if(x==='decor')S.rep+=10;beep(1000,.4)}
+if(c==='music'){music=S.music=!music}
+if(c==='save'){save();toast('Saved')}
+if(c==='reset'){if(!confirmReset)confirmReset=true;else{confirmReset=false;start(fresh());return}}else confirmReset=false;
+save();draw$()}
+function till(){const c=atTill(),show=c&&!demo&&!S.hired.cashier,key=show?c.id+c.cart.map(x=>+x.done).join('')+c.off:'';$('till').hidden=!show;if(!show)tillKey='';if(!show||key===tillKey)return;tillKey=key;const all=c.cart.every(x=>x.done),sum=c.cart.reduce((a,x)=>a+x.p,0);
+$('till').innerHTML=`<h2>${c.type[0]} shopper</h2>`+c.cart.map((x,k)=>row(P[x.i].e+' '+P[x.i].n+' $'+x.p,btn('scan:'+k,x.done?'✓':'Scan',x.done))).join('')+`<p><b>Total $${c.off?Math.round(sum*.9):sum}</b></p>`+btn('off',c.off?'10% off ✓':'10% discount')+' '+btn('cash','Take cash',!all)+' '+btn('card','Take card',!all)}
+document.addEventListener('click',e=>{const b=e.target.closest('button[data-a]');if(!b)return;const a=b.dataset.a,[k,x]=a.split(':'),c=atTill();
+if(['scan','off','cash','card'].includes(k)){if(!c)return;if(k==='scan')scan(c,+x);else if(k==='off')c.off=!c.off;else if(c.cart.every(z=>z.done))pay(c,c.off,k);return}
+if(k==='panel'){panel=panel===x?'':x;confirmReset=false;draw$()}else if(k==='open')toggle();else if(k==='sound'){vol=vol?0:.4;if(S)S.vol=vol;title();beep(700)}
+else if(k==='play'){if(load()&&!confirmNew){confirmNew=true;title()}else{const v=vol;start(fresh());vol=S.vol=v}}
+else if(k==='cont'){const s=load();if(s)start(s)}else act(a)});
+function title(){$('title').innerHTML=`<div style="font-size:56px">🛒</div><h1>CART &amp;<br>CHAOS</h1><p>Shop. Stock. Sell. Repeat.</p>${btn('play',confirmNew?'Erase saved store and start':'Play')}${btn('cont','Continue',!load())}${btn('panel:set','Settings')}${btn('sound',vol?'Sound: on':'Sound: off')}`}
+// input
+cv.onpointerdown=e=>{if(demo)return;const r=cv.getBoundingClientRect(),k=Math.min(r.width/960,r.height/650),x=(e.clientX-r.left-(r.width-960*k)/2)/k,y=(e.clientY-r.top-(r.height-650*k)/2)/k;panel='';draw$();
+if(mess&&Math.hypot(x-mess.x,y-mess.y)<30)return go(me,mess,()=>{mess=null;S.rep+=2;pop(me.x,me.y-40,'Sparkling!')});
+if(x<210&&y<110)return go(me,STORE,openStorage);
+const p=have().find(p=>{const q=pos(p.i);return x>q.x&&x<q.x+86&&y>q.y-10&&y<q.y+60});if(p)return go(me,front(p.i),()=>place(p.i));
+go(me,{x:Math.max(30,Math.min(932,x)),y:lane(y)})};
+addEventListener('keydown',e=>{const k=e.key.toLowerCase();keys[k]=1;if(k.startsWith('arrow'))e.preventDefault();if(k==='e'&&!demo){if(Math.hypot(me.x-STORE.x,me.y-STORE.y)<70)return openStorage();const p=have().find(p=>Math.hypot(me.x-front(p.i).x,me.y-front(p.i).y)<55);if(p)place(p.i)}});
+addEventListener('keyup',e=>delete keys[e.key.toLowerCase()]);addEventListener('blur',()=>keys={});
+const blocked=(x,y)=>x<20||x>940||y<70||y>625||have().some(p=>{const q=pos(p.i);return x>q.x-8&&x<q.x+94&&y>q.y&&y<q.y+62});
+// update
+function update(dt){const fast=S.hired.manager?1.5:1;me.sp=S.up.shoes?270:190;
+const dx=!!(keys.d||keys.arrowright)-!!(keys.a||keys.arrowleft),dy=!!(keys.s||keys.arrowdown)-!!(keys.w||keys.arrowup);
+if(!demo&&(dx||dy)){me.path=[];me.then=null;const s=me.sp*dt;if(!blocked(me.x+dx*s,me.y))me.x+=dx*s;if(!blocked(me.x,me.y+dy*s))me.y+=dy*s}else move(me,dt);
+if(S.open||S.t){S.t+=dt;spawnT-=dt;if(S.open&&spawnT<=0&&S.t<150&&cust.length<10){spawn();spawnT=(9-S.rep/20)*(S.ev==='Weekend rush'?.5:1)+Math.random()*2}if(!demo&&(S.t>=150||!S.open)&&(!cust.length||S.t>185))return endDay();
+if(!mess&&!demo&&Math.random()<dt/35){mess={x:100+Math.random()*750,y:lane(200+Math.random()*310)};toast('Spill! Click it to mop')}}
+if(mess)S.rep-=dt*.15;S.rep=Math.max(0,Math.min(100,S.rep));
+for(const c of[...cust]){if(c.wait>0){c.wait-=dt;if(c.wait<=0)next(c);continue}move(c,dt);if(c.state==='queue'){c.pat-=dt*(c===queue[0]?.4:1);c.mood=c.pat<10?'😠':'⏳';if(c.pat<=0){queue=queue.filter(x=>x!==c);c.cart.forEach(x=>S.shelf[x.i]=Math.min(cap(),S.shelf[x.i]+1));S.rep-=4;c.mood='😡';leave(c);line()}}}
+for(const k in staff){const s=staff[k];s.sp=120*fast;move(s,dt);if(s.path.length)continue;s.wait-=dt*fast;if(s.wait>0)continue;
+if(k==='cashier'){const c=atTill();if(c){const n=c.cart.findIndex(x=>!x.done);n<0?pay(c):scan(c,n);s.wait=.8}}
+if(k==='stocker'){const p=have().filter(p=>S.store[p.i]&&S.shelf[p.i]<cap()-2).sort((a,b)=>S.shelf[a.i]-S.shelf[b.i])[0];if(p){s.wait=1;go(s,STORE,()=>{const n=Math.min(S.store[p.i],cap()-S.shelf[p.i]);S.store[p.i]-=n;s.carry={i:p.i,n};go(s,front(p.i),()=>{const m=Math.min(n,cap()-S.shelf[p.i]);S.shelf[p.i]+=m;S.store[p.i]+=n-m;S.restocked++;s.carry=null;s.wait=1})})}}
+if(k==='cleaner'&&mess)go(s,mess,()=>{mess=null;s.wait=1})}}
+// drawing
+const box=(x,y,w,h,c,r=8)=>{g.fillStyle=c;g.beginPath();g.roundRect(x,y,w,h,r);g.fill()};
+const text=(t,x,y,s=14,c='#3d3050')=>{g.fillStyle=c;g.font=`bold ${s}px ui-rounded,sans-serif`;g.textAlign='center';g.fillText(t,x,y)};
+function person(e,icon){box(e.x-12,e.y+8,24,7,'#3d305033');box(e.x-11,e.y-18,22,28,e.col,9);g.fillStyle='#f2c29b';g.beginPath();g.arc(e.x,e.y-25,10,0,7);g.fill();if(icon)text(icon,e.x,e.y-40,15);if(e.carry){box(e.x+4,e.y-14,24,22,'#b98552',3);text(P[e.carry.i].e,e.x+16,e.y+2)}}
+function draw(now){const d=devicePixelRatio||1,w=cv.clientWidth,h=cv.clientHeight;if(cv.width!==(w*d|0)||cv.height!==(h*d|0)){cv.width=w*d;cv.height=h*d}g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,w,h);const k=Math.min(w/960,h/650);g.translate((w-960*k)/2,(h-650*k)/2);g.scale(k,k);
+box(0,0,960,650,'#c98f6b',18);box(10,40,940,600,'#fff6e2');for(let x=10;x<950;x+=47)for(let y=40;y<640;y+=50)if((x/47+y/50|0)%2)box(x,y,47,50,'#f8ead0',0);
+for(let x=230;x<900;x+=110){box(x,8,70,24,'#aee0ee',6);text('☀️',x+35,26)}
+box(25,48,175,56,'#b98552');text('📦 Storage',112,82,17,'#fff');
+for(const p of P){const q=pos(p.i),on=S.un[p.d];box(q.x+4,q.y+8,86,54,'#3d305022');if(!on){if(p.i%2==0)text('🔒',q.x+43,q.y+35,20);continue}
+box(q.x,q.y,86,58,DEPTS[p.d][1]);box(q.x,q.y+40,86,18,'#a9744f',5);if(p.d===2||p.d===4)box(q.x+4,q.y+4,78,32,'#ffffff88',4);
+for(let n=0;n<Math.ceil(S.shelf[p.i]/2);n++)text(p.e,q.x+10+n*11.5,q.y+28,14);
+text(`${p.n} $${S.price[p.i]}`,q.x+43,q.y+53,10,'#fff');box(q.x+74,q.y-4,12,12,S.shelf[p.i]>3?'#3fae6a':S.shelf[p.i]?'#f2b134':'#e4572e',6);
+if(me.carry&&me.carry.i===p.i){g.strokeStyle='#e4572e';g.lineWidth=3+Math.sin(now/150)*2;g.strokeRect(q.x-3,q.y-3,92,64)}}
+box(745,604,115,34,'#6d5a86');box(752,608,30,16,'#aee0ee',3);text('Checkout',825,628,12,'#fff');
+const near=cust.some(c=>Math.hypot(c.x-35,c.y-625)<60);box(12,near?606:632,near?8:50,near?34:8,'#4a9d6e',3);text(S.open?'OPEN':'CLOSED',100,632,14,S.open?'#2f7d52':'#c0392b');
+if(S.up.decor){for(let x=20;x<950;x+=40)box(x,40,18,12,['#e4572e','#ffc857','#4a9d6e'][x/40%3|0],2);text('🪴',910,90,34);text('🪴',910,625,34)}
+if(mess)text('🫗',mess.x,mess.y+8,28);
+const all=[[me,'⭐'],...cust.map(c=>[c,c.mood]),...Object.values(staff).map(s=>[s,'🧑‍💼'])].sort((a,b)=>a[0].y-b[0].y);all.forEach(a=>person(...a));
+for(const f of fx)text(f.t,f.x,f.y-(1.3-f.l)*30,15,f.c)}
+let last=0,hudKey='',barKey='';
+function loop(now){const dt=Math.min(.05,(now-last)/1000);last=now;
+if(demo){if(S.hired.cashier!==1){S.hired.cashier=1;addStaff('cashier')}S.open=true;S.t=0;have().forEach(p=>{if(S.shelf[p.i]<3)S.shelf[p.i]=8})}
+update(dt);fx=fx.filter(f=>(f.l-=dt)>0);if((msgT-=dt)<0)$('toast').hidden=true;if((saveT+=dt)>5){saveT=0;save()}
+const m=480+S.t/150*720|0,hk=[S.cash,S.rev,cust.length,Math.round(S.rep),S.day,m/10|0].join();
+if(hk!==hudKey){hudKey=hk;$('hud').innerHTML=`<b>💰 $${S.cash}</b><b>📈 $${S.rev}</b><b>🧍 ${cust.length}</b><b>⭐ ${Math.round(S.rep)}</b><b>Day ${S.day}, ${Math.min(20,m/60|0)}:${String((m/10|0)*10%60).padStart(2,'0')}</b>`;if(panel==='fin')draw$()}
+const bk=demo+''+S.open;if(bk!==barKey){barKey=bk;$('bar').hidden=$('hud').hidden=demo;$('bar').innerHTML=btn('open',S.open?'Close doors':'Open store')+[['storage','Storage'],['sup','Suppliers'],['inv','Inventory'],['staff','Staff'],['upg','Upgrades'],['fin','Finance'],['set','Settings']].map(a=>btn('panel:'+a[0],a[1])).join('')}
+if(panel==='storage'&&!demo&&Math.hypot(me.x-STORE.x,me.y-STORE.y)>70){panel='';draw$();go(me,STORE,openStorage)}
+till();draw(now);requestAnimationFrame(loop)}
+setup(fresh());title();requestAnimationFrame(loop);
+</script></body></html>
